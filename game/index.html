@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>MOONLIT TIDE — 24 fish, 4 waters, 1 storm</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#eef4ff;font-family:Georgia,serif}
+#wrap{width:1280px;margin:0 auto;padding:10px}
+header{display:flex;justify-content:space-between;align-items:baseline}
+h1{margin:2px 0;font-size:34px;letter-spacing:3px;color:#ffd166}
+.sub{color:#bcd3f5;font-style:italic}
+#hud{display:flex;gap:10px;margin:8px 0}
+.pill{background:#16233d;border:1px solid #33507e;border-radius:20px;padding:5px 14px;font-size:17px}
+.pill b{color:#ffd166}
+canvas{display:block;width:1260px;height:560px;border:2px solid #33507e;border-radius:12px;background:#16324f}
+#bar{display:flex;gap:10px;align-items:center;margin-top:10px}
+button{background:#1d3557;color:#eef4ff;border:1px solid #4a6fa5;border-radius:9px;padding:10px 18px;font-size:17px;cursor:pointer;font-family:Georgia,serif}
+button:hover{background:#26507e}button.on{background:#ffd166;color:#14213d;font-weight:bold}
+#castBtn{background:#e63946;font-size:21px;padding:12px 34px;font-weight:bold}
+#log{flex:1;background:#101b30;border:1px solid #33507e;border-radius:9px;padding:9px 14px;font-size:17px;min-height:44px}
+#tensionWrap{width:300px;height:22px;background:#101b30;border:1px solid #4a6fa5;border-radius:11px;position:relative;overflow:hidden}
+#tensionZone{position:absolute;left:42%;width:26%;top:0;bottom:0;background:#2a9d8f88}
+#tension{position:absolute;left:0;top:0;bottom:0;width:0;background:#ffd166}
+#dex{display:none;margin-top:10px;background:#101b30;border:1px solid #33507e;border-radius:12px;padding:14px}
+#dexGrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.cell{border:1px solid #33507e;border-radius:8px;padding:8px;font-size:14px;background:#16233d}
+.cell.unknown{opacity:.45}.cell .r{float:right;text-transform:uppercase;font-size:11px}
+.legendary{color:#ef476f}.rare{color:#ffd166}.uncommon{color:#8ecae6}.common{color:#bcd3f5}
+</style></head><body><div id="wrap">
+<header><h1>🌙 MOONLIT TIDE</h1><div class="sub">24 fish · 4 waters · 1 storm — hold CAST, release, wait for the bite, keep tension in the green</div></header>
+<div id="hud">
+<span class="pill">📍 <b id="waterName">Lantern Pier</b></span>
+<span class="pill">🌦 <b id="weather">Calm</b></span>
+<span class="pill">🕐 <b id="clock">19:00</b></span>
+<span class="pill">🪙 <b id="coins">40</b></span>
+<span class="pill">🎣 caught <b id="caught">0</b></span>
+<span class="pill">📖 dex <b id="dexCount">0/24</b></span>
+<span class="pill">🪱 bait <b id="baitName">Worm</b></span>
+</div>
+<canvas id="cv" width="1260" height="560"></canvas>
+<div id="bar">
+<button id="castBtn">CAST</button>
+<div id="tensionWrap"><div id="tensionZone"></div><div id="tension"></div></div>
+<div id="log">The lanterns are lit. Something with a halo of bubbles is circling the pier…</div>
+</div>
+<div id="bar2" style="display:flex;gap:10px;margin-top:10px"></div>
+<div id="dex"><h3 style="margin:0 0 10px">📖 Tide Dex — every species, its water and its weather</h3><div id="dexGrid"></div></div>
+</div>
+<script type="module">
+import { WATERS, WEATHERS, BAITS, SPECIES, poolFor, rollWeight } from "./src/data.js";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+let seed = 1234567; const rand = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const S = { water: 0, weather: 0, hour: 19, coins: 40, caught: 0, bait: 0, dex: new Set(),
+  phase: "idle", power: 0, bobber: null, biteAt: 0, fish: null, tension: 0, progress: 0, t: 0, splash: [] };
+const shadows = Array.from({length: 9}, (_, i) => ({ x: 350 + rand() * 850, y: 400 + rand() * 130, v: (rand() - .5) * 1.4, s: 14 + rand() * 30, ph: rand() * 9 }));
+function log(msg) { $("log").textContent = msg; }
+function syncHud() {
+  $("waterName").textContent = WATERS[S.water].name;
+  $("weather").textContent = WEATHERS[S.weather];
+  $("clock").textContent = String(Math.floor(S.hour) % 24).padStart(2, "0") + ":" + String(Math.floor((S.hour % 1) * 60)).padStart(2, "0");
+  $("coins").textContent = S.coins; $("caught").textContent = S.caught;
+  $("dexCount").textContent = S.dex.size + "/24"; $("baitName").textContent = BAITS[S.bait].name;
+  $("tension").style.width = (S.phase === "reel" ? S.tension : S.phase === "charging" ? S.power : 0) + "%";
+}
+function buildBar() {
+  const bar = $("bar2"); bar.innerHTML = "";
+  WATERS.forEach((w, i) => {
+    const b = document.createElement("button");
+    b.textContent = (i === S.water ? "📍 " : "") + w.name + (S.coins >= w.unlock || i === 0 ? "" : " · " + w.unlock + "🪙");
+    b.className = i === S.water ? "on" : "";
+    b.onclick = () => { if (S.coins >= w.unlock) { S.water = i; S.phase = "idle"; S.bobber = null; log("You move to " + w.name + ". New shadows slide under the surface."); buildBar(); syncHud(); } else log(w.name + " needs " + w.unlock + " coins of reputation. Keep fishing."); };
+    bar.appendChild(b);
+  });
+  BAITS.forEach((bait, i) => {
+    const b = document.createElement("button");
+    b.textContent = "🪱 " + bait.name + (bait.cost ? " " + bait.cost + "🪙" : "");
+    b.className = i === S.bait ? "on" : "";
+    b.onclick = () => { S.bait = i; log(bait.name + " on the hook. Rare fish notice " + (bait.rareBonus ? "much sooner." : "nothing special.")); buildBar(); syncHud(); };
+    bar.appendChild(b);
+  });
+  const dexBtn = document.createElement("button");
+  dexBtn.textContent = "📖 Tide Dex " + S.dex.size + "/24";
+  dexBtn.onclick = () => { const d = $("dex"); d.style.display = d.style.display === "block" ? "none" : "block"; renderDex(); };
+  bar.appendChild(dexBtn);
+  const wx = document.createElement("button");
+  wx.textContent = "🌦 Wait for weather";
+  wx.onclick = () => { S.weather = (S.weather + 1) % 4; S.hour += 1.5; log("Time passes. Weather turns " + WEATHERS[S.weather] + " — different fish rise."); syncHud(); };
+  bar.appendChild(wx);
+}
+function renderDex() {
+  $("dexGrid").innerHTML = SPECIES.map((s) => {
+    const known = S.dex.has(s.name);
+    return `<div class="cell ${known ? "" : "unknown"}"><span class="r ${s.rarity}">${s.rarity}</span><b style="color:${s.color}">🐟 ${known ? s.name : "???"}</b><br>${WATERS.find(w => w.id === s.water).name} · ${s.weather}<br>${s.kg[0]}–${s.kg[1]} kg · ${s.price}🪙</div>`;
+  }).join("");
+}
+function drawFishShape(x, y, s, color, flip) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(flip ? -1 : 1, 1);
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.ellipse(0, 0, s, s * .42, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-s, 0); ctx.lineTo(-s * 1.55, -s * .5); ctx.lineTo(-s * 1.55, s * .5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#0b1220"; ctx.beginPath(); ctx.arc(s * .55, -s * .1, Math.max(2, s * .09), 0, 7); ctx.fill();
+  ctx.restore();
+}
+function draw() {
+  const w = WATERS[S.water], wx = WEATHERS[S.weather];
+  const sky = ctx.createLinearGradient(0, 0, 0, 340);
+  sky.addColorStop(0, w.sky[0]); sky.addColorStop(1, w.sky[1]);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, 1260, 345);
+  // moon + stars
+  ctx.fillStyle = "#f4f1de"; ctx.beginPath(); ctx.arc(1080, 82, 42, 0, 7); ctx.fill();
+  ctx.fillStyle = w.sky[0]; ctx.beginPath(); ctx.arc(1062, 72, 38, 0, 7); ctx.fill();
+  ctx.fillStyle = "#ffffffcc";
+  for (let i = 0; i < 70; i++) { const x = (i * 173) % 1260, y = (i * 97) % 240; ctx.fillRect(x, y, 2, 2); }
+  // mountains + lighthouse/falls silhouette
+  ctx.fillStyle = "#101c30";
+  ctx.beginPath(); ctx.moveTo(0, 345); ctx.lineTo(180, 190); ctx.lineTo(360, 300); ctx.lineTo(560, 165); ctx.lineTo(760, 310); ctx.lineTo(980, 205); ctx.lineTo(1260, 330); ctx.lineTo(1260, 345); ctx.closePath(); ctx.fill();
+  if (S.water === 2) { ctx.fillStyle = "#e07a5f"; ctx.fillRect(545, 180, 26, 165); ctx.fillStyle = "#ffd166"; ctx.fillRect(553, 180, 10, 165); }
+  // water
+  const wat = ctx.createLinearGradient(0, 345, 0, 560);
+  wat.addColorStop(0, w.water); wat.addColorStop(1, "#081426");
+  ctx.fillStyle = wat; ctx.fillRect(0, 345, 1260, 215);
+  ctx.strokeStyle = "#ffffff2e"; ctx.lineWidth = 2;
+  for (let r = 0; r < 7; r++) { ctx.beginPath(); for (let x = 0; x <= 1260; x += 18) { const y = 362 + r * 28 + Math.sin(x / 55 + S.t / 480 + r) * 4; x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); } ctx.stroke(); }
+  // moon glitter path
+  ctx.fillStyle = "#ffd16655";
+  for (let i = 0; i < 26; i++) ctx.fillRect(1035 + Math.sin(i * 7 + S.t / 300) * 34, 352 + i * 8, 46 - i, 3);
+  // fish shadows
+  for (const f of shadows) {
+    f.x += f.v; if (f.x < 330 || f.x > 1230) f.v *= -1;
+    const bob = Math.sin(S.t / 600 + f.ph) * 5;
+    ctx.globalAlpha = .72; drawFishShape(f.x, f.y + bob, f.s, "#274b73", f.v < 0); ctx.globalAlpha = 1;
+    ctx.fillStyle = "#ffffff88"; ctx.beginPath(); ctx.arc(f.x + f.s, f.y + bob - 14 - (S.t / 40 + f.ph * 10) % 22, 3, 0, 7); ctx.fill();
+  }
+  // dock + lanterns + fisher
+  ctx.fillStyle = "#3b2a1e"; ctx.fillRect(0, 392, 330, 16);
+  for (let x = 24; x < 330; x += 62) ctx.fillRect(x, 408, 13, 92);
+  for (const lx of [42, 138]) {
+    ctx.strokeStyle = "#241a12"; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(lx, 392); ctx.lineTo(lx, 322); ctx.stroke();
+    const glow = ctx.createRadialGradient(lx, 312, 2, lx, 312, 52);
+    glow.addColorStop(0, "#ffd166ee"); glow.addColorStop(1, "#ffd16600");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(lx, 312, 52, 0, 7); ctx.fill();
+    ctx.fillStyle = "#ffd166"; ctx.fillRect(lx - 8, 300, 16, 24);
+  }
+  // fisher silhouette with rod
+  ctx.fillStyle = "#e8b08a";
+  ctx.beginPath(); ctx.arc(262, 314, 16, 0, 7); ctx.fill();
+  ctx.fillStyle = "#14666b"; ctx.fillRect(248, 328, 28, 66);
+  ctx.fillStyle = "#0d1526"; ctx.fillRect(248, 388, 11, 34); ctx.fillRect(266, 388, 11, 34);
+  ctx.fillStyle = "#e63946"; ctx.fillRect(242, 300, 42, 9); ctx.fillRect(276, 306, 16, 6); // cap + brim
+  ctx.strokeStyle = "#0d1526"; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(268, 344); ctx.lineTo(302, 362); ctx.stroke(); // arm to rod
+  const rodTip = { x: 418, y: 232 - (S.phase === "charging" ? S.power * .5 : 0) };
+  ctx.strokeStyle = "#d9c7a7"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(292, 366); ctx.quadraticCurveTo(360, 292, rodTip.x, rodTip.y); ctx.stroke();
+  // line + bobber + cast arc
+  if (S.bobber) {
+    ctx.strokeStyle = "#ffffffbb"; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(rodTip.x, rodTip.y);
+    ctx.quadraticCurveTo((rodTip.x + S.bobber.x) / 2, Math.min(rodTip.y, S.bobber.y) - 90, S.bobber.x, S.bobber.y); ctx.stroke();
+    const dip = S.phase === "bite" ? 7 : Math.sin(S.t / 240) * 3;
+    ctx.fillStyle = "#e63946"; ctx.beginPath(); ctx.arc(S.bobber.x, S.bobber.y + dip, 9, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(S.bobber.x, S.bobber.y + dip - 4, 5, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#ffffff77"; ctx.beginPath(); ctx.ellipse(S.bobber.x, S.bobber.y + 8, 26 + Math.sin(S.t / 200) * 6, 6, 0, 0, 7); ctx.stroke();
+    if (S.phase === "bite") { ctx.fillStyle = "#ffd166"; ctx.font = "bold 54px Georgia"; ctx.fillText("!", S.bobber.x - 8, S.bobber.y - 34); }
+    if (S.phase === "reel" && S.fish) drawFishShape(S.bobber.x - 44, S.bobber.y + 26, 34, S.fish.color, false);
+  }
+  // weather
+  if (wx === "Rain" || wx === "Storm") {
+    ctx.strokeStyle = "#bcd3f588"; ctx.lineWidth = 2;
+    for (let i = 0; i < (wx === "Storm" ? 130 : 70); i++) { const x = (i * 89 + S.t / 3) % 1300 - 20, y = (i * 61 + S.t / 1.6) % 560; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 7, y + 18); ctx.stroke(); }
+  }
+  if (wx === "Storm") { ctx.fillStyle = "#ffffff22"; if (Math.floor(S.t / 900) % 7 === 0) ctx.fillRect(0, 0, 1260, 560); }
+  if (wx === "Breeze") { ctx.fillStyle = "#ffffff66"; ctx.font = "20px Georgia"; ctx.fillText("🍃", 420 + (S.t / 9) % 760, 150 + Math.sin(S.t / 400) * 24); }
+  // catch card
+  if (S.phase === "caught" && S.fish) {
+    ctx.fillStyle = "#101b30ee"; ctx.strokeStyle = S.fish.color; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.roundRect(430, 96, 400, 210, 16); ctx.fill(); ctx.stroke();
+    drawFishShape(630, 168, 62, S.fish.color, false);
+    ctx.fillStyle = "#eef4ff"; ctx.textAlign = "center";
+    ctx.font = "bold 30px Georgia"; ctx.fillText(S.fish.name, 630, 248);
+    ctx.font = "19px Georgia"; ctx.fillStyle = "#bcd3f5";
+    ctx.fillText(S.fish.rarity.toUpperCase() + " · " + S.fish.kgRolled + " kg · +" + S.fish.paid + " coins", 630, 278);
+    ctx.textAlign = "left";
+  }
+  // splash particles
+  S.splash = S.splash.filter(p => p.life > 0);
+  for (const p of S.splash) { p.x += p.vx; p.y += p.vy; p.vy += .35; p.life--; ctx.fillStyle = "#caf0f8"; ctx.fillRect(p.x, p.y, 4, 4); }
+}
+function splash(x, y, n = 26) { for (let i = 0; i < n; i++) S.splash.push({ x, y, vx: (rand() - .5) * 7, vy: -rand() * 6 - 1, life: 34 }); }
+let holdTimer = null;
+function castRelease() {
+  const dist = 430 + S.power * 7.4;
+  S.bobber = { x: Math.min(1210, dist), y: 402 + rand() * 60 };
+  S.phase = "waiting"; S.biteAt = S.t + 1400 + rand() * 2600;
+  splash(S.bobber.x, S.bobber.y, 16);
+  log("Bobber down at " + Math.round(S.power) + "% power. Shadows turn toward it… wait for the !");
+  $("castBtn").textContent = "WAIT…";
+}
+function startReel() {
+  S.fish = poolFor(WATERS[S.water].id, WEATHERS[S.weather], BAITS[S.bait].rareBonus, rand);
+  S.phase = "reel"; S.tension = 55; S.progress = 0;
+  log("Hooked! Something " + S.fish.rarity + " is pulling — tap REEL to keep tension in the green, don't let it snap or slacken.");
+  $("castBtn").textContent = "REEL!";
+}
+function landFish() {
+  const kg = rollWeight(S.fish, rand);
+  const paid = Math.round(S.fish.price * (0.7 + kg / S.fish.kg[1]));
+  S.fish = { ...S.fish, kgRolled: kg, paid };
+  S.coins += paid; S.caught++; S.dex.add(S.fish.name);
+  S.phase = "caught"; splash(S.bobber.x, S.bobber.y, 42);
+  log("Landed: " + S.fish.name + " (" + kg + " kg) +" + paid + " coins. Dex " + S.dex.size + "/24." + (S.dex.size === 24 ? " THE TIDE DEX IS COMPLETE. 🏆" : ""));
+  $("castBtn").textContent = "CAST";
+  buildBar(); renderDex();
+}
+function loseFish(why) {
+  S.phase = "idle"; S.bobber = null; S.fish = null;
+  log(why); $("castBtn").textContent = "CAST";
+}
+const btn = $("castBtn");
+btn.addEventListener("pointerdown", () => {
+  if (S.phase === "idle" || S.phase === "caught") {
+    if (S.coins < BAITS[S.bait].cost) { log("Not enough coins for " + BAITS[S.bait].name + ". Switch bait."); return; }
+    S.coins -= BAITS[S.bait].cost;
+    S.phase = "charging"; S.power = 0; S.bobber = null;
+    holdTimer = setInterval(() => { S.power = Math.min(100, S.power + 2.6); syncHud(); }, 30);
+    btn.textContent = "RELEASE!";
+  } else if (S.phase === "bite") { startReel(); }
+  else if (S.phase === "reel") { S.tension = Math.min(112, S.tension + 13); }
+  syncHud();
+});
+btn.addEventListener("pointerup", () => {
+  if (S.phase === "charging") { clearInterval(holdTimer); castRelease(); syncHud(); }
+});
+function tick(ts) {
+  S.t = ts;
+  if (S.phase === "waiting" && ts >= S.biteAt) { S.phase = "bite"; S.biteAt = ts + 950; btn.textContent = "STRIKE!"; log("BITE! Strike now!"); splash(S.bobber.x, S.bobber.y, 20); }
+  else if (S.phase === "bite" && ts >= S.biteAt) loseFish("Too slow — the shadow melts back into the dark. Cast again.");
+  else if (S.phase === "reel") {
+    const fight = { common: 1, uncommon: 1.5, rare: 2.2, legendary: 3.1 }[S.fish.rarity];
+    S.tension += Math.sin(ts / 260) * fight - 0.55;
+    if (S.tension >= 42 && S.tension <= 68) S.progress += 0.9;
+    else if (S.tension > 100) loseFish("SNAP! The line parts and the " + S.fish.rarity + " shadow is gone. Ease off the reel.");
+    else if (S.tension < 4) loseFish("Slack line — it shook the hook free. Keep tension in the green.");
+    if (S.phase === "reel" && S.progress >= 100) landFish();
+  }
+  draw(); syncHud();
+  requestAnimationFrame(tick);
+}
+// Screenshot/demo presets: real game states, seeded.
+const screen = params.get("screen");
+if (screen === "storm") { S.water = 3; S.weather = 3; S.hour = 23.4; S.coins = 860; S.caught = 31; SPECIES.slice(0, 17).forEach(s => S.dex.add(s.name)); S.bobber = { x: 880, y: 430 }; S.phase = "bite"; S.biteAt = performance.now() + 60000; log("STORM over the Moon Abyss — something enormous just took the Moon Lure!"); btn.textContent = "STRIKE!"; }
+else if (screen === "dex") { SPECIES.slice(0, 14).forEach(s => S.dex.add(s.name)); S.caught = 26; S.coins = 415; $("dex").style.display = "block"; log("Tide Dex 14/24 — the storm fish are still out there."); }
+else if (screen === "catch") { S.water = 2; S.weather = 2; S.coins = 402; S.caught = 19; SPECIES.slice(0, 11).forEach(s => S.dex.add(s.name)); S.fish = { ...SPECIES[14], kgRolled: 5.8, paid: 164 }; S.dex.add(S.fish.name); S.bobber = { x: 820, y: 428 }; S.phase = "caught"; log("Landed: Cinder Koi (5.8 kg) +164 coins. Dex 12/24."); }
+else { S.bobber = { x: 846, y: 424 }; S.phase = "waiting"; S.biteAt = performance.now() + 2600; log("Bobber down. Lantern light, fish shadows, one held breath — wait for the !"); btn.textContent = "WAIT…"; }
+buildBar(); renderDex(); syncHud();
+requestAnimationFrame(tick);
+</script>
+</body></html>
